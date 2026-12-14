@@ -18,6 +18,7 @@ def extract(root, source_id, reader="auto"):
         folder = root / "evidence" / "documents" / source_id / str(time.time_ns())
         folder.mkdir(parents=True, exist_ok=True)
         records, images, warnings, files = [], [], [], []
+        counts = {}
         def add(locator, text, kind="text"):
             records.append({"source": source_id, "locator": locator, "kind": kind, "text": text})
         def picture(blob, extension, locator):
@@ -28,6 +29,7 @@ def extract(root, source_id, reader="auto"):
         if reader == "pdf":
             from pypdf import PdfReader
             document = PdfReader(path)
+            counts["page"] = len(document.pages)
             for i, page in enumerate(document.pages, 1):
                 text = page.extract_text() or ""
                 add({"page": i}, text)
@@ -46,6 +48,7 @@ def extract(root, source_id, reader="auto"):
                 else:
                     table += 1
                     add({"table": table}, "\n".join("\t".join(c.text for c in row.cells) for row in item.rows), "table")
+            counts.update(paragraph=paragraph, table=table)
             for relation in document.part.rels.values():
                 if not relation.is_external and "image" in relation.reltype:
                     part = relation.target_part
@@ -54,6 +57,7 @@ def extract(root, source_id, reader="auto"):
         elif reader == "pptx":
             from pptx import Presentation
             document = Presentation(path)
+            counts["slide"] = len(document.slides)
             def shapes(items, slide, prefix=""):
                 for shape in items:
                     locator = {"slide": slide, "shape": prefix + str(shape.shape_id)}
@@ -83,12 +87,13 @@ def extract(root, source_id, reader="auto"):
             if b"\x00" in raw:
                 raise ValueError("Binary input: select an available format-aware reader instead of treating it as text")
             text = raw.decode("utf-8-sig")
+            counts["line"] = len(text.splitlines())
             for i, line in enumerate(text.splitlines(), 1):
                 add({"line": i}, line)
         output = folder / "document.json"
         write(output, {"source": source_id, "source_sha256": src["sha256"], "reader": reader, "version": version,
                        "status": "partial" if warnings else "extracted", "records": records,
-                       "images": images, "limitations": warnings})
+                       "images": images, "counts": counts, "limitations": warnings})
         return files + [output]
     return operation(root, f"document:{source_id}:{reader}", {source_id: src["sha256"]},
                      {"reader": reader, "version": version}, action)

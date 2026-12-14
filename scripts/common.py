@@ -58,6 +58,26 @@ def source(root, source_id, verify=True):
     return item
 
 
+def check_evidence_source(path, sources):
+    """Check recording/document hashes only where the evidence declares provenance."""
+    data = read(path)
+    if isinstance(data, dict) and "source_sha256" in data:
+        item = sources.get(data.get("source"))
+        if not item or item["sha256"] != data["source_sha256"]:
+            raise ValueError(f"Stale evidence for {data.get('source')}: {path.name}")
+    return data
+
+
+def current_agreement(run, recording):
+    agreement = run.get("agreement") or {}
+    return (agreement.get("media") in ("local", "clips", "full")
+            and bool(agreement.get("response")) and bool(agreement.get("sections"))
+            and bool(agreement.get("type"))
+            and agreement.get("video_sha256") == recording["sha256"]
+            and agreement.get("scope") == run["scope"]
+            and agreement.get("language") == run["language"])
+
+
 def execute(command, log, cwd=None):
     result = subprocess.run([str(x) for x in command], cwd=cwd, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, encoding="utf-8", errors="replace")
@@ -72,6 +92,32 @@ def probe(path, ffprobe="ffprobe"):
     result = subprocess.run([ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)],
                             capture_output=True, encoding="utf-8", errors="replace", check=True)
     return json.loads(result.stdout)
+
+
+def playback_duration(metadata, path, ffprobe):
+    """Some containers report the last timestamp as duration for a shifted timeline."""
+    fmt = metadata["format"]
+    origin = float(fmt.get("start_time", 0))
+    if not origin and "duration" in fmt:
+        return float(fmt["duration"])
+    streams = {s["index"]: s for s in metadata["streams"] if s["codec_type"] in ("audio", "video")
+               and not s.get("disposition", {}).get("attached_pic")}
+    if streams and all("duration" in s for s in streams.values()):
+        return max(float(s.get("start_time", origin)) + float(s["duration"])
+                   for s in streams.values()) - origin
+    # Stream one small record per packet only when the clock origin or duration is ambiguous.
+    command = [ffprobe, "-v", "error", "-show_entries", "packet=stream_index,pts_time,duration_time",
+               "-of", "csv=p=0", str(path)]
+    last = origin
+    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace") as proc:
+        for line in proc.stdout:
+            parts = line.strip().split(",")
+            if len(parts) < 3 or not parts[0].isdigit() or int(parts[0]) not in streams or parts[1] == "N/A":
+                continue
+            last = max(last, float(parts[1]) + (0 if parts[2] == "N/A" else float(parts[2])))
+    if proc.returncode or last <= origin:
+        raise ValueError("Check stream timing. Could not establish playback duration.")
+    return round(last - origin, 9)
 
 
 def version(executable, flag="--version"):

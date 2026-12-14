@@ -4,7 +4,7 @@
 
 Review every part of the agreed scope in manageable passages, with enough adjacent context to finish sentences and demonstrations. Save episode notes in `review/` with source locations. They must retain the explanation, example, important result, qualification, questions/answers, and screen actions. Condense repetition without losing the original reasoning.
 
-For each meaningful episode, capture the motivating question, what the audience already knows, the explanation or action, a worked example and its result, qualifications, and why the next subject follows. Record its role: main explanation, demonstration, audience question, answer, or uncertain discussion. These are evidence-based review notes, not a chronology generated afterward from coverage IDs. No fixed length or mandatory form is needed.
+Build the episode map before drafting either output. For each meaningful episode, capture the motivating question, what the audience already knows, the explanation or action, a worked example and its result, qualifications, and why the next subject follows. Record its role: main explanation, demonstration, audience question, answer, or uncertain discussion. These are evidence-based review notes, not a chronology generated afterward from coverage IDs. No fixed length or mandatory form is needed.
 
 Keep a compact illustration map beside these notes: the point an image explains, source/time/page, candidate image, and whether it is used or why omitted. Include important diagrams, tables, equations, changed code, and observed demo results. A useful caption explains what to notice. Inspect full images for readability; do not treat a contact sheet or a fixed number of images as sufficient coverage.
 
@@ -24,11 +24,17 @@ If a speaker fully works through two examples and assigns a third as optional re
 
 Common topics are publishable Markdown, with working notes kept separately. The PDF manuscript draws on the same blocks and sources, using connected prose, useful transitions, and nearby illustrations. It may reorganize the narrative; it must not introduce unsupported conclusions or lose caveats.
 
-Before composing the PDF, outline its chain of explanation. At each subsection transition, state the unresolved question or dependency that makes the next step relevant. For example, when a demonstration moves from a requirement to a test, explain what the test must establish before introducing the testing tool. Derive the connection from the source; if it is absent, acknowledge the change of subject instead of inventing the lecturer's reasoning. One transition at the start of a large chapter is insufficient when its subsections change purpose.
+Before composing the PDF, outline its chain of explanation. When the purpose changes, show how the preceding result or an open question leads to the next step. A clear causal sequence can make this link on its own. For example, when a demonstration moves from a requirement to a test, explain what the test must establish before introducing the testing tool. Derive the connection from the source; if it is absent, acknowledge the change of subject instead of inventing the lecturer's reasoning. Avoid formulaic questions and repeated recaps.
 
 Keep each worked example complete: initial condition → intervention → observed result → explanation → scope or failure condition. A table of outcomes cannot replace why a particular outcome occurred. Reconcile later corrections across every relevant topic and PDF passage; also check summary tables and assignment instructions for stale values.
 
 Integrate discussion with its topic but mark its origin. Use a short localized blockquote with bold labels such as **Audience question (paraphrased)** and **Lecturer's answer**, then resume the main explanation in normal prose. Label uncertain attribution **Discussion**. Do not turn paraphrases into verbatim quotations or infer speaker identity from ASR alone. A later answer may qualify an earlier statement without becoming an uninterrupted block of lecture text.
+
+## From the map to two texts
+
+For each topic, give the index a descriptive title, a sentence naming the questions the file answers, and search terms in the speaker's vocabulary. Include exact identifiers and useful aliases. Keep the sources and the caveat in the topic itself. A future reader should not have to open a chronological transcript to answer an ordinary question.
+
+Draft the PDF from the episode map and its supporting material. Keep the same block IDs and required source locations. The lead, transitions, worked explanations and placement of discussion can be different. See [reader examples](reading.md) and, for meetings, [decision review](meetings.md). Check each published block for lost evidence when the wording diverges.
 
 ## Content review
 

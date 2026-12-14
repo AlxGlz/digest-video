@@ -1,7 +1,7 @@
 """Create initial manifest metadata from authored topics, without rewriting prose."""
 from pathlib import Path
 import re
-from urllib.parse import parse_qs
+from citations import parse_citation
 from common import read, relative, write
 from markdown_links import block_links
 
@@ -26,20 +26,11 @@ def prepare(root, title, manuscript="publication/reading.md"):
             seen.add(ident)
             refs = []
             for link in targets:
-                if not link.startswith("source:") or "#" not in link:
+                if not link.startswith("source:"):
                     continue
-                source_id, fragment = link[7:].split("#", 1)
-                if source_id not in sources:
-                    raise ValueError(f"Unknown source {source_id}")
-                values = parse_qs(fragment)
-                if "t" in values:
-                    at = float(values["t"][0])
-                    ref = {"source": source_id, "start": at, "end": at}
-                else:
-                    locator = {k: int(v[0]) for k,v in values.items() if k in ("page","slide","paragraph","line","table")}
-                    if not locator:
-                        raise ValueError(f"Unsupported locator: {link}")
-                    ref = {"source": source_id, "locator": locator}
+                ref = parse_citation(link)
+                if ref["source"] not in sources:
+                    raise ValueError(f"Unknown source in {link}")
                 if ref not in refs:
                     refs.append(ref)
             if not refs:
@@ -48,11 +39,11 @@ def prepare(root, title, manuscript="publication/reading.md"):
         if not blocks:
             raise ValueError(f"No content blocks in {path.name}")
         topics.append({"id": path.stem, "title": heading.group(1), "summary": heading.group(1),
-                       "path": relative(root, path), "blocks": blocks})
+                       "keywords": [], "path": relative(root, path), "blocks": blocks})
     if not topics:
         raise ValueError("Write marked content/topics/*.md first")
     value = {"schema_version": 1, "language": run["language"], "title": title,
              "manuscript": manuscript, "topics": topics, "evidence": [], "limitations": ""}
     write(target, value)
     return {"manifest": relative(root,target), "topics": len(topics), "blocks": len(seen),
-            "next": "Review order/summaries, expand time points to supported intervals, add evidence and limitations; author the manuscript and coverage before check."}
+            "next": "Set summaries and keywords, expand time points to supported intervals, add evidence and limitations, then author the manuscript and coverage before check."}

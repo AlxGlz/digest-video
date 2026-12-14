@@ -13,6 +13,16 @@ python /skill/scripts/digest.py --work /run status
 
 For a user-requested excerpt, `init --start SECONDS --end SECONDS` retains original-recording time. The default is the entire recording. `source ID PATH` also refreshes a changed source revision or relocates an unchanged source. Check the scope after replacing a recording.
 
+After local intake, record the user's [structure and transfer choice](files.md) once for this recording. Follow [video review](video.md) for GPT inspection and clip preparation. Never use a remote metadata call on the original in local or clips-only mode.
+
+To read a transcript economically, use a short interval in original seconds:
+
+```sh
+python /skill/scripts/digest.py --work /run passage evidence/asr/HASH/segments.jsonl --start 3510 --end 3570
+```
+
+This prints the ID, start, end and full text of overlapping segments. Read neighboring context for joins. Do not count a segment twice if it appears in two consecutive queries. Fetch individual raw records only when resolving a concrete ambiguity. Use `profile` with the ASR interpreter to reuse speed measurements as described in [media](media.md).
+
 The preferred local branches:
 
 | Operation | Tools | Notes |
@@ -37,6 +47,6 @@ On Windows use the environment's `Scripts/python.exe`. `uv pip install --python 
 
 The tested faster-whisper combination pins PyAV 18.1.0: PyAV 19 removed an argument used by the tested faster-whisper release. Verify the actual environment rather than broadly upgrading dependencies. A model directory must contain compatible CTranslate2 weights/tokenizer files; keep its source, revision, and license with the download record. The helper hashes local model files and records package versions.
 
-Use local ASR by default. A suitable environment-provided or remote tool is allowed by the workflow when authorized in the current environment. Check its current audio/time/speaker contract before use; a plain transcript can only inherit the known clip interval, not invented word timestamps. Local execution after downloads does not establish a fully air-gapped installation.
+Use local ASR by default. A remote tool must be covered by the user's current media choice and environment permissions. Check its current audio/time/speaker contract before use; a plain transcript can only inherit the known clip interval, not invented word timestamps. Local execution after downloads does not establish a fully air-gapped installation.
 
 Do not bundle third-party binaries, model weights, or private documents into the skill repository. Follow their licenses when acquiring or redistributing them.

@@ -4,12 +4,50 @@ from dataclasses import asdict
 import importlib.metadata
 import multiprocessing
 import os
+import platform
 from pathlib import Path
 import sys
 import time
 import wave
 
-from common import code_revision, dump_lines, fingerprint, operation, read, relative, sha, source, write
+from common import dump_lines, fingerprint, inside, operation, read, relative, sha, source, version, write
+
+
+def machine():
+    return {"os": platform.system(), "cpu": platform.processor() or platform.machine(),
+            "logical_cpus": os.cpu_count(), "python": platform.python_version()}
+
+
+def performance_profile(root, save=None):
+    """Keep local timing hints, without transcript, filenames, recording hashes or paths."""
+    cache = Path(os.environ.get("DIGEST_VIDEO_CACHE", Path.home() / ".cache/digest-video"))
+    directory = cache / "profiles"
+    hardware = machine()
+    if save:
+        index = read(inside(root, save))
+        settings, timing = index["settings"], index["timing"]
+        if settings.get("machine") != hardware or timing["reused_windows"] or not timing["new_windows"]:
+            raise ValueError("Save only fresh measurements from this machine")
+        keys = ("engine", "model_sha256", "versions", "language", "cpu_budget", "jobs", "batch_size",
+                "vad", "chunk", "overlap", "ffmpeg_version")
+        configuration = {k: settings[k] for k in keys}
+        key = fingerprint([hardware, configuration])[:20]
+        item = {"machine": hardware, "configuration": configuration,
+                "sample_seconds": index["range"][1]-index["range"][0],
+                "realtime_factor": timing["realtime_factor"]}
+        write(directory / (key + ".json"), item)
+        return {"saved": key, "profile": item}
+    profiles = []
+    for path in sorted(directory.glob("*.json")):
+        item = read(path)
+        if item.get("machine") != hardware:
+            continue
+        try:
+            if all(importlib.metadata.version(k) == v for k,v in item["configuration"]["versions"].items()):
+                profiles.append(item)
+        except importlib.metadata.PackageNotFoundError:
+            continue
+    return {"profiles": profiles, "note": "Check model and FFmpeg versions and pilot quality on this recording."}
 
 
 def budget(cpu_budget=2, jobs=1):
@@ -78,14 +116,25 @@ def initialize(settings):
 
 
 def token_words(tokens, timestamps, begin, end):
-    """SentencePiece token starts become approximate word intervals within the VAD cut."""
+    """Sherpa may return decoded spaces or SentencePiece markers. Times are estimates."""
+    if len(tokens) != len(timestamps):
+        return []  # Keep the original segment and its cut times instead of truncating text.
     words = []
+    boundary = False
     for token, timestamp in zip(tokens, timestamps):
+        token = token.replace("▁", " ")
+        boundary = boundary or bool(token[:1].isspace())
+        text = token.strip()
+        if not text:
+            continue
+        if len(text.split()) > 1:
+            return []  # A single timestamp cannot locate several words.
         at = min(end, max(begin, begin + timestamp))
-        if token.startswith("▁") or not words:
-            words.append({"word": token.replace("▁", " "), "start": at})
+        if boundary or not words:
+            words.append({"word": (" " if boundary else "") + text, "start": at})
         else:
-            words[-1]["word"] += token
+            words[-1]["word"] += text
+        boundary = token[-1].isspace()
     for i, word in enumerate(words):
         word["end"] = max(word["start"], words[i+1]["start"] if i+1 < len(words) else end)
     return words
@@ -98,10 +147,12 @@ def decode(task):
     with wave.open(task["audio"], "rb") as reader:
         if (reader.getframerate(), reader.getsampwidth(), reader.getnchannels()) != (16000, 2, 1):
             raise ValueError("Expected mono 16 kHz PCM16 audio")
-        reader.setpos(round((task["offset"] - task["audio_offset"]) * 16000))
+        reader.setpos(min(reader.getnframes(), round((task["offset"] - task["audio_offset"]) * 16000)))
         samples = np.frombuffer(reader.readframes(round((task["end"]-task["offset"])*16000)),
                                 dtype=np.int16).astype(np.float32) / 32768
-    if _settings["engine"] == "zipformer":
+    if not len(samples):
+        segments = []
+    elif _settings["engine"] == "zipformer":
         from faster_whisper.vad import VadOptions, get_speech_timestamps
         cuts = get_speech_timestamps(samples, VadOptions(**_settings["vad_parameters"]), sampling_rate=16000)
         segments = []
@@ -112,9 +163,12 @@ def decode(task):
             result = stream.result
             begin, end = cut["start"]/16000, cut["end"]/16000
             tokens, stamps = list(result.tokens), list(result.timestamps)
+            words = token_words(tokens, stamps, begin, end)
+            if "".join(w["word"] for w in words).split() != result.text.split():
+                words = []
             segments.append({"id": len(segments), "start": begin, "end": end, "text": result.text,
                              "tokens": tokens, "timestamps": stamps,
-                             "words": token_words(tokens, stamps, begin, end)})
+                             "words": words})
     else:
         kwargs = dict(language=_settings["language"], beam_size=5, temperature=0,
                       condition_on_previous_text=False, word_timestamps=True,
@@ -169,13 +223,16 @@ def transcribe(root, model, language, chunk=300, overlap=4, threads=2, vad=False
                 "device": "cpu", "decoding": "greedy_search" if engine == "zipformer" else
                     {"compute_type": "int8", "beam_size": 5, "temperature": 0,
                      "condition_on_previous_text": False, "word_timestamps": True},
-                "chunk": chunk, "overlap": overlap, "range": [start, end], "code_revision": code_revision()}
+                "machine": machine(), "ffmpeg": str(ffmpeg), "ffmpeg_version": version(ffmpeg, "-version"),
+                "chunk": chunk, "overlap": overlap, "range": [start, end],
+                "code_revision": fingerprint({name: sha(Path(__file__).with_name(name))
+                                              for name in ("common.py", "speech.py", "media.py")})}
     signature = fingerprint([src["sha256"], settings])
     folder = root / "evidence/asr" / signature[:20]
     def action():
         folder.mkdir(parents=True, exist_ok=True)
         audio_start = time.perf_counter()
-        wav, audio_result = audio(root, start, end, ffmpeg)
+        wav, _ = audio(root, start, end, ffmpeg)
         audio_seconds = time.perf_counter()-audio_start
         tasks = [dict(part, source=src["id"], source_sha256=src["sha256"], audio=str(wav), audio_offset=start,
                       raw=str(folder / f"part-{i:05}.json"), signature=fingerprint([signature, part]))
@@ -207,7 +264,8 @@ def transcribe(root, model, language, chunk=300, overlap=4, threads=2, vad=False
         elapsed = time.perf_counter()-began
         write(folder / "index.json", {"source": src["id"], "source_sha256": src["sha256"],
             "settings": settings, "range": [start, end], "segments": len(segments),
-            "audio": {"path": relative(root, wav), "sha256": sha(wav), "offset": start},
+            "audio": {"path": relative(root, wav), "sha256": sha(wav), "offset": start,
+                      "end": read(wav.with_suffix(".json"))["end"]},
             "raw": [relative(root, Path(t["raw"])) for t in tasks],
             "mapping": "VAD/word time + audio window offset once; midpoint ownership with overlap",
             "timing": {"wall_seconds": elapsed, "audio_seconds": audio_seconds,

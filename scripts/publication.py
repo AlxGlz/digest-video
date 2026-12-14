@@ -2,10 +2,11 @@
 from pathlib import Path
 import re
 import shutil
-from urllib.parse import parse_qs, quote, unquote, urlsplit
+from urllib.parse import unquote, urlsplit
 
-from common import (execute, fingerprint, inside, interval, lines, operation, read,
-                    relative, sha, source, version, write)
+from citations import check_target, matches
+from common import (check_evidence_source, current_agreement, execute, fingerprint, inside,
+                    interval, lines, operation, read, relative, sha, source, version, write)
 from markdown_links import MARKER, block_links, links, parsed_links, replace_links, visible
 from pdf_links import inspect_pdf, portable_target
 
@@ -14,6 +15,8 @@ def content_inputs(root):
     root = Path(root)
     manifest = root / "content" / "manifest.json"
     data = read(manifest)
+    run = read(root / "run.json")
+    modern = run.get("schema_version", 1) >= 2
     paths = [manifest, root / "sources.json", root / "review" / "coverage.json", inside(root, data["manuscript"])]
     paths += [inside(root, topic["path"]) for topic in data["topics"]]
     paths += [inside(root, p) for p in data.get("evidence", [])]
@@ -27,9 +30,39 @@ def content_inputs(root):
                     dependency = (path.parent / unquote(target.split("#", 1)[0])).resolve()
                     if dependency.is_file() and dependency not in paths:
                         paths.append(dependency)
+    # Keep sidecars tied to the same content revision as transcripts and figures.
+    sources = {s["id"]: s for s in read(root / "sources.json")}
+    for path in list(paths):
+        if not path.is_relative_to(root / "evidence"):
+            continue
+        if path.name == "segments.jsonl":
+            sidecar = path.with_name("index.json")
+        elif path.suffix.lower() == ".png":
+            sidecar = path.with_name(path.stem.removesuffix("-read") + ".json")
+        elif path.suffix.lower() == ".json":
+            sidecar = path
+        else:
+            continue
+        if sidecar.exists():
+            info = check_evidence_source(sidecar, sources)
+            if modern and (path.name in ("segments.jsonl", "document.json")
+                           or (path.suffix == ".png" and path.parent.name in ("frames", "crops"))):
+                if not isinstance(info, dict) or not info.get("source_sha256"):
+                    raise ValueError(f"Missing evidence provenance: {sidecar}")
+                if path.name == "segments.jsonl" and info.get("source") != run["video"]:
+                    raise ValueError(f"Transcript from another recording: {sidecar}")
+            if modern and isinstance(info, dict) and info.get("original_sha256"):
+                original = inside(root, info["original"])
+                if sha(original) != info["original_sha256"]:
+                    raise ValueError(f"Original frame changed: {original}")
+                if info.get("path") and info.get("sha256") and sha(inside(root, info["path"])) != info["sha256"]:
+                    raise ValueError(f"Derived image changed: {sidecar}")
+            if sidecar not in paths:
+                paths.append(sidecar)
+        elif modern and (path.name == "segments.jsonl" or path.parent.name in ("frames", "crops")):
+            raise ValueError(f"Missing evidence index: {sidecar}")
     inputs = {relative(root, p): sha(p) for p in paths}
-    inputs["agreement"] = fingerprint(read(root / "run.json").get("agreement"))
-    run = read(root / "run.json")
+    inputs["agreement"] = fingerprint(run.get("agreement"))
     inputs["run_settings"] = fingerprint({"scope": run["scope"], "language": run["language"]})
     return data, inputs
 
@@ -44,6 +77,12 @@ def validate(root):
             source(root, source_id)
         except (ValueError, OSError) as exc:
             errors.append(str(exc))
+    modern = run.get("schema_version", 1) >= 2
+    recording = sources.get(run["video"])
+    if not recording or run["scope"][1] > recording["duration"] + 0.05:
+        errors.append("Recording missing or shorter than the agreed range")
+    elif modern and not current_agreement(run, recording):
+        errors.append("Confirm the structure and media choice for this recording revision, language and range")
     if not run.get("agreement", {}).get("response"):
         errors.append("Record the user's actual structure confirmation in run.json: agreement.response")
     try:
@@ -52,6 +91,13 @@ def validate(root):
         return {"passed": False, "errors": errors + [str(exc)], "warnings": warnings}
     if not data.get("language") or data["language"] != run.get("language"):
         errors.append("Content language must match the agreed result language")
+    if modern and not data.get("evidence"):
+        errors.append("List the evidence used to author this digest")
+    for name in data.get("evidence", []):
+        if Path(name).name == "document.json":
+            doc = read(inside(root, name))
+            if isinstance(doc, dict) and doc.get("source") in sources:
+                sources[doc["source"]]["counts"] = doc.get("counts", {})
     manuscript = inside(root, data["manuscript"])
     manuscript_text = manuscript.read_text(encoding="utf-8")
     pdf_blocks = MARKER.findall(visible(manuscript_text))
@@ -62,6 +108,12 @@ def validate(root):
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", topic["id"]) or topic["id"] in ids:
             errors.append(f"Invalid or duplicate topic ID: {topic['id']}")
         ids.add(topic["id"])
+        keywords = topic.get("keywords", [])
+        if (not isinstance(keywords, list) or not all(isinstance(k, str) and k.strip() for k in keywords)
+                or (modern and not keywords)):
+            errors.append(f"Provide a list of search terms for topic {topic['id']}")
+        if modern and (not topic.get("summary", "").strip() or topic["summary"].strip() == topic["title"].strip()):
+            errors.append(f"Write a retrieval summary for topic {topic['id']}")
         path = inside(root, topic["path"])
         text = path.read_text(encoding="utf-8")
         texts.append((path, text))
@@ -80,7 +132,11 @@ def validate(root):
                     continue
                 if "start" in ref or "end" in ref:
                     try:
-                        interval(ref["start"], ref["end"], 0, item["duration"])
+                        if ref["source"] != run["video"]:
+                            raise ValueError("A time range needs the recording")
+                        interval(ref["start"], ref["end"], *run["scope"])
+                        if ref["start"] >= run["scope"][1] or ref["end"] > run["scope"][1]:
+                            raise ValueError("Reference outside the agreed excerpt")
                     except (ValueError, KeyError) as exc:
                         errors.append(f"Bad source interval in {block['id']}: {exc}")
                 elif not ref.get("locator"):
@@ -97,28 +153,15 @@ def validate(root):
         for ident, targets in block_links(text).items():
             expected = next((b for t in data["topics"] for b in t["blocks"] if b["id"] == ident), {})
             for ref in expected.get("sources", []):
-                if not any(target.startswith("source:"+ref["source"]+"#") for target in targets):
-                    errors.append(f"Block {ident} needs a rendered source link for {ref['source']} in {relative(root, path)} (code is not a link)")
+                if not any(matches(ref, target) for target in targets):
+                    errors.append(f"Block {ident} needs a rendered source link for {ref} in {relative(root, path)} (code is not a link)")
         for match in links(text):
             target = match.group(2).strip("<>")
             if target.startswith("source:"):
-                source_id = target[7:].split("#", 1)[0]
-                if source_id not in sources:
-                    errors.append(f"Unknown linked source {source_id}")
-                elif "#t=" in target:
-                    try:
-                        at = float(target.split("#t=", 1)[1])
-                        interval(at, at, 0, sources[source_id]["duration"])
-                    except (ValueError, KeyError) as exc:
-                        errors.append(f"Invalid time link {target}: {exc}")
-                elif "#" in target:
-                    for key, values in parse_qs(target.split("#", 1)[1]).items():
-                        if key in ("page", "slide", "paragraph", "line", "table"):
-                            try:
-                                if int(values[0]) < 1:
-                                    raise ValueError("locator must be positive")
-                            except ValueError as exc:
-                                errors.append(f"Invalid source link {target}: {exc}")
+                try:
+                    check_target(target, match.group(1), sources, run)
+                except (ValueError, KeyError) as exc:
+                    errors.append(f"{relative(root, path)}: {exc}")
             elif urlsplit(target).scheme:
                 if match.group(1).startswith("!"):
                     errors.append(f"Freeze remote images locally before publication: {target}")
@@ -135,6 +178,8 @@ def validate(root):
     try:
         coverage = read(root / "review" / "coverage.json")
         cursor = run["scope"][0]
+        mentioned = set()
+        has_gap = False
         for item in sorted(coverage, key=lambda x: x["start"]):
             interval(item["start"], item["end"], *run["scope"])
             if item["start"] > cursor + 0.05:
@@ -145,10 +190,33 @@ def validate(root):
             if item["kind"] in ("content", "repeat") and (not item.get("blocks") or
                     any(b not in all_blocks for b in item["blocks"])):
                 errors.append(f"Unlinked content interval: {item}")
+            if item["end"] <= item["start"] or item["end"] > run["scope"][1] + .05:
+                errors.append(f"Empty or invalid coverage interval: {item}")
+            if item["kind"] in ("content", "repeat"):
+                mentioned.update(item.get("blocks", []))
             if item["kind"] == "gap":
+                has_gap = True
                 warnings.append(f"Unresolved gap: {item['start']}-{item['end']}: {item.get('note', '')}")
                 if not item.get("note") or not data.get("limitations"):
                     errors.append("A coverage gap needs a note and visible publication limitations")
+        timed = {b["id"] for topic in data["topics"] for b in topic["blocks"]
+                 if any(r.get("source") == run["video"] for r in b.get("sources", []))}
+        missing = timed - mentioned
+        if missing:
+            # Old gap-only drafts may preserve partial information without claiming coverage.
+            destination = warnings if not modern and has_gap and not mentioned else errors
+            destination.append(f"Recording blocks missing from coverage: {sorted(missing)}")
+        if modern:
+            for topic in data["topics"]:
+                for block in topic["blocks"]:
+                    spans = [row for row in coverage if row["kind"] in ("content", "repeat")
+                             and block["id"] in row.get("blocks", [])]
+                    for ref in block.get("sources", []):
+                        if ref.get("source") == run["video"] and "start" in ref and "end" in ref:
+                            if not any((row["start"] <= ref["start"] or row["start"] < ref["end"])
+                                       and row["end"] > ref["start"]
+                                       for row in spans):
+                                errors.append(f"Coverage misses {block['id']} at {ref['start']}-{ref['end']}")
         if cursor < run["scope"][1] - 0.05:
             errors.append(f"Unaccounted interval at {cursor}")
     except (ValueError, KeyError, TypeError) as exc:
@@ -157,6 +225,8 @@ def validate(root):
         previous = -1
         for segment in lines(path):
             try:
+                if segment.get("source") != run["video"]:
+                    errors.append(f"Unknown transcript source in {path.name}")
                 interval(segment["start"], segment["end"], *run["scope"])
                 if segment["start"] < previous:
                     errors.append(f"Backward ASR start in {path.name}")
@@ -192,8 +262,8 @@ def build(root, pandoc="pandoc", typst="typst", font="Arial", size=11):
             _, parsed = parsed_links(path, pandoc, root / f"checks/links-input-{i}.log")
             for ident in MARKER.findall(visible(path.read_text(encoding="utf-8"))):
                 for ref in expected_blocks[ident]["sources"]:
-                    if not any(t.startswith("source:"+ref["source"]+"#") for t in parsed.get(ident, [])):
-                        raise ValueError(f"Pandoc found no real source link for {ident}/{ref['source']} in {path.name}")
+                    if not any(matches(ref, t) for t in parsed.get(ident, [])):
+                        raise ValueError(f"Pandoc found no matching source link for {ident}/{ref} in {path.name}")
         assets = folder / "assets"
         assets.mkdir(exist_ok=True)
         files = []
@@ -241,7 +311,9 @@ def build(root, pandoc="pandoc", typst="typst", font="Arial", size=11):
             export(inside(root, topic["path"]), topics_dir / (topic["id"] + ".md"))
         index = folder / "index.md"
         index.write_text("# " + data["title"] + "\n\n" + "\n".join(
-            f"- [{t['title']}](topics/{t['id']}.md): {t['summary']}" for t in data["topics"]) +
+            f"- [{t['title']}](topics/{t['id']}.md) — {t['summary']}"
+            + ("  \n  *" + " · ".join(t["keywords"]) + "*" if t.get("keywords") else "")
+            for t in data["topics"]) +
             "\n\n" + data.get("limitations", "") + "\n", encoding="utf-8")
         files.append(index)
         export(inside(root, data["manuscript"]), folder / "reading.md", pdf=True)

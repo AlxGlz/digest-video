@@ -16,6 +16,8 @@ The bundled `assets/reading.typ`, `reading.yaml`, and `reading.lua` profile keep
 
 `check` validates source availability/hashes, actual confirmation being recorded, output language, block coverage in both sources, source references, local files, time intervals, and coverage holes. It does not evaluate prose, source truth, word alignment, or legibility. Fix technical failures before proceeding, while retaining evidence of unresolved content.
 
+For new runs, check that every recording-backed block is linked from the coverage map where the cited episode happened. A summary combining distant episodes can be listed in several intervals. Every declared locator must be supported by a real link within that block in each text. Check that the time lies in the agreed excerpt, the displayed timestamp matches, and the locator exists in the source. When document counts are available, the helper checks upper bounds. It cannot verify the meaning of a link. After changes to the evidence, review the affected facts and update both outputs before rebuilding.
+
 Every content block needs actual inline source links in the authoritative topic and manuscript. Give each citation a human-readable label containing its source name and timestamp or page, for example `[Recording, 00:12:30](source:video#t=750)`. Do not wrap citations in backticks. Code examples remain literal and are excluded from citation checks and export rewriting.
 
 The PDF is a standalone, shareable document. Its source citations are plain visible text: recording name/time, attachment name/page, or another meaningful locator. No PDF link may open a local file, folder, relative external document, or local server. Keep internal table-of-contents navigation and supplied public web links. Never upload recordings or attachments to create shareable links without the user's instruction.
@@ -24,7 +26,7 @@ The helper keeps local source links in exported Markdown, while replacing those 
 
 Open representative Markdown source and index links to verify viewer behavior. A file link with a time fragment is a Markdown locator even when the user's player does not seek automatically; it is not a portable PDF destination.
 
-Review the content using authoring.md. Then inspect every rendered PDF page: check glyphs, readable captions/images/code/tables, clipping, page breaks, links, and whether each figure sits usefully near its explanation. Open individual pages at a readable size. A contact sheet is useful for navigation, but does not replace checking small details.
+Review the content using authoring.md. Then inspect every rendered PDF page using a visual path permitted for the included media: check glyphs, readable captions/images/code/tables, clipping, page breaks, links, and whether each figure sits usefully near its explanation. Open individual pages at a readable size. A contact sheet is useful for navigation, but does not replace checking small details.
 
 Inspect page pairs at every table, image and section boundary. Look for a stranded heading, a table beginning with one row, a sentence interrupted by a figure, excessive empty space, or a caption separated from its image. After a layout change, inspect the new pages and affected neighbors. A successful renderer does not establish good layout.
 

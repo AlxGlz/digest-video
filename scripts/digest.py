@@ -7,7 +7,7 @@ import os
 import shutil
 import sys
 
-from common import emit, fingerprint, inside, interval, probe, read, sha, version, write
+from common import emit, fingerprint, inside, interval, playback_duration, probe, read, sha, version, write
 
 
 def register(root, source_id, path, video=False, ffprobe="ffprobe"):
@@ -24,7 +24,7 @@ def register(root, source_id, path, video=False, ffprobe="ffprobe"):
             "format": path.suffix.lower(), "role": "recording" if video or old.get("role") == "recording" else "attachment"}
     if item["role"] == "recording":
         metadata = probe(path, ffprobe)
-        item["duration"] = float(metadata["format"]["duration"])
+        item["duration"] = playback_duration(metadata, path, ffprobe)
         item["media"] = metadata
         item["probe_version"] = version(ffprobe, "-version")
     if old and old["sha256"] != item["sha256"]:
@@ -49,10 +49,28 @@ def init(args):
         raise ValueError("Require a nonempty scope")
     for name in ("evidence", "review", "content/topics", "publication", "checks"):
         (root / name).mkdir(parents=True, exist_ok=True)
-    run = {"schema_version": 1, "video": "video", "scope": [args.start, end],
+    run = {"schema_version": 2, "video": "video", "scope": [args.start, end],
            "language": args.language, "agreement": {}, "operations": {}}
     write(root / "run.json", run)
     return {"work": str(root), "scope": run["scope"], "source": item["id"]}
+
+
+def record_agreement(root, value):
+    from common import source
+    run = read(root / "run.json")
+    if not isinstance(value, dict) or not all(isinstance(value.get(k), str) and value[k].strip()
+                                              for k in ("type", "response")):
+        raise ValueError("Provide the recording type and the user's actual response")
+    sections = value.get("sections")
+    if not isinstance(sections, list) or not sections or not all(isinstance(s, str) and s.strip() for s in sections):
+        raise ValueError("List the sections the user approved")
+    if value.get("media") not in ("local", "clips", "full"):
+        raise ValueError("Record the user's media choice for this recording: local, clips or full")
+    src = source(root, run["video"])
+    interval(*run["scope"], 0, src["duration"])
+    run["agreement"] = dict(value, video_sha256=src["sha256"], scope=run["scope"], language=run["language"])
+    write(root / "run.json", run)
+    return {"agreement": run["agreement"]}
 
 
 def status(root):
@@ -89,6 +107,35 @@ def status(root):
     return result
 
 
+def passage(root, path, start, end):
+    """Print whole segments touching [start,end), retaining their original recording times."""
+    import json
+    from media import limits
+    run, start, end = limits(root, start, end)
+    transcript = inside(root, path)
+    index = transcript.with_name("index.json")
+    if index.is_file():
+        from common import check_evidence_source
+        check_evidence_source(index, {s["id"]: s for s in read(root / "sources.json")})
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    count = 0
+    with transcript.open(encoding="utf-8-sig") as stream:
+        for line in stream:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            lo, hi = row["start"], row["end"]
+            interval(lo, hi, *run["scope"])
+            if row["source"] != run["video"]:
+                raise ValueError(f"Unexpected segment source in {row['id']}")
+            if lo < end and (hi > start or lo == hi == start):
+                print(f"{row['id']}\t{lo:.2f}\t{hi:.2f}\t{row['text']}")
+                count += 1
+    if not count:
+        print("No segments overlap this range. Check audio and timing before inferring silence.")
+
+
 def doctor():
     packages = {}
     for package in ("faster-whisper", "ctranslate2", "av", "pypdf", "pypdfium2", "python-docx", "python-pptx", "markitdown", "sherpa-onnx"):
@@ -110,6 +157,8 @@ def parser():
     p.add_argument("--work", default=".", help="Run directory, outside the skill checkout")
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("doctor")
+    x = sub.add_parser("profile", help="List local ASR timing profiles for this machine and interpreter")
+    x.add_argument("--save", help="Save a fresh run-relative ASR index.json as a timing hint")
     sub.add_parser("status")
     x = sub.add_parser("init")
     x.add_argument("--video", required=True)
@@ -131,6 +180,23 @@ def parser():
     x.add_argument("--at", required=True, type=float)
     x.add_argument("--width", type=int, default=1600)
     x.add_argument("--ffmpeg", default="ffmpeg")
+    x = sub.add_parser("frames", help="Extract several source-timed frames with one source hash check")
+    x.add_argument("--at", required=True, nargs="+", type=float)
+    x.add_argument("--width", type=int, default=1600)
+    x.add_argument("--ffmpeg", default="ffmpeg")
+    x = sub.add_parser("crop", help="Enlarge a region of an original frame using its JSON record")
+    x.add_argument("record", help="Run-relative frame JSON")
+    x.add_argument("--box", nargs=4, type=int, required=True, metavar=("X", "Y", "WIDTH", "HEIGHT"))
+    x.add_argument("--width", type=int, default=1600)
+    x = sub.add_parser("clip", help="Prepare a local MP4 from the approved recording. No upload.")
+    x.add_argument("--start", type=float, required=True)
+    x.add_argument("--end", type=float, required=True)
+    x.add_argument("--ffmpeg", default="ffmpeg")
+    x.add_argument("--ffprobe", default="ffprobe")
+    x = sub.add_parser("passage", help="Read compact ASR rows from a run-relative segments.jsonl")
+    x.add_argument("path")
+    x.add_argument("--start", type=float, required=True)
+    x.add_argument("--end", type=float, required=True)
     x = sub.add_parser("transcribe")
     x.add_argument("--model", required=True, help="Existing local model directory; see references/media.md")
     x.add_argument("--language", required=True, help="Spoken language; may differ from result language")
@@ -174,6 +240,9 @@ def main():
     try:
         if args.command == "doctor":
             result = doctor()
+        elif args.command == "profile":
+            from speech import performance_profile
+            result = performance_profile(root, args.save)
         elif args.command == "init":
             result = init(args)
         elif args.command == "source":
@@ -181,19 +250,25 @@ def main():
         elif args.command == "status":
             result = status(root)
         elif args.command == "agreement":
-            value = read(args.file)
-            if not all(value.get(k) for k in ("type", "sections", "response")):
-                raise ValueError("Agreement needs type, sections, and the user's actual response")
-            run = read(root / "run.json")
-            run["agreement"] = value
-            write(root / "run.json", run)
-            result = {"agreement": value}
+            result = record_agreement(root, read(args.file))
         elif args.command == "audio":
             from media import audio
             path, result = audio(root, args.start, args.end, args.ffmpeg)
         elif args.command == "frame":
             from media import frame
             result = frame(root, args.at, args.ffmpeg, args.width)
+        elif args.command == "frames":
+            from media import frames
+            result = {"frames": frames(root, args.at, args.ffmpeg, args.width)}
+        elif args.command == "crop":
+            from media import crop
+            result = crop(root, args.record, args.box, args.width)
+        elif args.command == "clip":
+            from media import clip
+            result = clip(root, args.start, args.end, args.ffmpeg, args.ffprobe)
+        elif args.command == "passage":
+            passage(root, args.path, args.start, args.end)
+            return 0
         elif args.command == "transcribe":
             from media import transcribe
             result = transcribe(root, args.model, args.language, args.chunk, args.overlap, args.threads,
